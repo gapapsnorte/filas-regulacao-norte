@@ -100,6 +100,7 @@ header p{margin:4px 0 0;color:var(--muted);font-size:.72rem}
 .serie-dv{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
 .serie-dv .ctrl{margin-bottom:8px}
 .serie-dv .ctrl select{max-width:100%}
+.periodo{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}.periodo input{padding:5px 6px;border:1px solid var(--line);border-radius:6px;font:inherit;background:var(--card);color:var(--txt)}
 .busca-proc{display:inline-flex;align-items:center;gap:4px;max-width:100%;flex:1 1 300px}#rg-proc-txt{flex:1 1 auto;width:auto;min-width:0;padding:6px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;background:var(--card);color:var(--txt)}
 .serie-dv .nota{margin:6px 0 0;font-size:.82rem;color:var(--muted)}
 .periodo-nota{font-size:.74rem;color:var(--muted);margin:2px 0 0}
@@ -274,7 +275,8 @@ table.rank th:focus-visible,table.tab.ord th:focus-visible,.lin:focus-visible{ou
   <select id="rg-nivel" aria-label="Nível das unidades"><option value="APS">APS (UBS e PSR)</option><option value="">Todos os níveis</option></select>
   <select id="rg-tipo" aria-label="Consultas e exames"><option value="">Consultas e exames</option></select>
   <span class="busca-proc"><input type="text" id="rg-proc-txt" list="rg-proc-lista" placeholder="Procedimento (digite ou abra a lista)" autocomplete="off" aria-label="Procedimento"><datalist id="rg-proc-lista"></datalist><input type="hidden" id="rg-proc" value=""><button type="button" class="ajuda" id="rg-proc-x" title="Limpar o procedimento" hidden>×</button></span>
-  <button id="rg-baixar" title="Por unidade, por procedimento e unidade × procedimento, com os filtros atuais">Baixar (Excel)</button>
+  <span class="periodo">Período: <input type="date" id="rg-de" aria-label="Início do período"> a <input type="date" id="rg-ate" aria-label="Fim do período"> <button type="button" id="rg-per-x" title="Voltar ao registro inteiro" hidden>todo o registro</button></span>
+  <button id="rg-baixar" title="Por unidade, por procedimento, unidade × procedimento e a lista de códigos, com os filtros e o período atuais">Baixar (Excel)</button>
   <span class="cont" id="rg-cont" aria-live="polite"></span>
 </div>
 <div class="dv-acoes"><small class="status" id="rg-status"></small></div>
@@ -1028,7 +1030,8 @@ async function carregarReg(){
   const procs=[...D.filas].sort((a,b)=>a.p.localeCompare(b.p,"pt"));
   $("rg-proc-lista").innerHTML=procs.map(f=>`<option value="${esc(f.p)}"></option>`).join(""); PROC_ID=Object.assign(Object.create(null),Object.fromEntries(procs.map(f=>[f.p,f.id])));
   if(REG){ const tipos=[...new Set(D.filas.map(f=>f.tipo).filter(Boolean))].sort(); tipos.forEach(t=>$("rg-tipo").insertAdjacentHTML("beforeend",`<option>${esc(t)}</option>`));
-    NIVEIS.filter(n=>n!=="APS"&&DV&&DV.unidades.some(u=>u[1]===n)).forEach(n=>$("rg-nivel").insertAdjacentHTML("beforeend",`<option value="${n}">${n==="OUTROS"?"Outras":n}</option>`)); }
+    NIVEIS.filter(n=>n!=="APS"&&DV&&DV.unidades.some(u=>u[1]===n)).forEach(n=>$("rg-nivel").insertAdjacentHTML("beforeend",`<option value="${n}">${n==="OUTROS"?"Outras":n}</option>`));
+    const fim=fimReg(); ["rg-de","rg-ate"].forEach(i=>{ $(i).min=REG.inicio; $(i).max=fim; }); }
   return REG;
 }
 const nivelUn=u=>{ const x=DV&&DV.unidades.find(v=>v[0]===u); return x?x[1]:"OUTROS"; };
@@ -1040,27 +1043,49 @@ let _regEv=null;
 function regEventos(){
   if(_regEv&&_regEv.R===REG) return _regEv;
   const E=[], X={};
-  (REG.dias||[]).forEach(d=>{ d.entradas.forEach(([pi,ui,cod])=>E.push({pi,ui,cod,dia:d.data})); d.saidas.forEach(([pi,ui,cod,,dest])=>{ X[cod]={dia:d.data,dest,pi,ui}; }); });   // em ordem cronológica
+  (REG.dias||[]).forEach(d=>{ d.entradas.forEach(([pi,ui,cod,sol])=>E.push({pi,ui,cod,sol,dia:d.data})); d.saidas.forEach(([pi,ui,cod,sol,dest])=>{ X[cod]={dia:d.data,dest,pi,ui,sol}; }); });   // em ordem cronológica
   return _regEv={R:REG,E,X,novas:new Set(E.map(e=>e.cod))};
 }
+// período escolhido (De/até); vazio = registro inteiro. Datas em AAAA-MM-DD, como no registro.
+const fimReg=()=>{ const d=REG&&REG.dias||[]; return d.length?d[d.length-1].data:(REG?REG.inicio:""); };
+function periodoReg(){
+  const ini=REG.inicio, fim=fimReg(); let de=$("rg-de").value||ini, ate=$("rg-ate").value||fim;
+  if(de<ini) de=ini; if(ate>fim) ate=fim; if(de>ate) [de,ate]=[ate,de];
+  return {de,ate,todo:de===ini&&ate===fim};
+}
 const medianaReg=a=>{ if(!a.length) return null; const s=[...a].sort((x,y)=>x-y); return s[Math.floor(s.length/2)]; };
-function aggReg({pi=null,ui=null,nv="",tp="",por="u"}={}){
+function aggReg({pi=null,ui=null,nv="",tp="",por="u",de=null,ate=null}={}){
   const R=REG, {E,X,novas}=regEventos(), nd=(a,b)=>Math.round((new Date(b+"T12:00:00")-new Date(a+"T12:00:00"))/864e5), mn={}, mt={};
+  const dI=de||"0000-00-00", dF=ate||"9999-99-99", ref=ate||D.data;   // período: novas = entradas nele; saídas contam até o fim dele
   const nivU=u=>mn[u]??(mn[u]=nivelUn(R.u[u])), tipP=p=>mt[p]??(mt[p]=tipoProc(R.p[p]));
   const ok=(p,u)=>(pi==null||p===pi)&&(ui==null||u===ui)&&(!nv||nivU(u)===nv)&&(!tp||tipP(p)===tp);
   const U={}, todos=[];
-  E.forEach(e=>{ if(!ok(e.pi,e.ui)) return;
+  E.forEach(e=>{ if(e.dia<dI||e.dia>dF||!ok(e.pi,e.ui)) return;
     const k=por==="u"?e.ui:por==="p"?e.pi:e.pi+"|"+e.ui, g=U[k]||(U[k]={pi:e.pi,ui:e.ui,novas:0,res:0,c30:0,r30:0,dias:[],dest:{}}), x=X[e.cod];
     g.novas++;
-    const dsx=x?nd(e.dia,x.dia):-1;   // saída anterior à entrada (dsx < 0) não conta como resolvida nem como saída em 30 dias
+    const dsx=x&&x.dia<=dF?nd(e.dia,x.dia):-1;   // saída anterior à entrada (dsx < 0) não conta como resolvida nem como saída em 30 dias
     if(dsx>=0){ g.res++; g.dias.push(dsx); todos.push(dsx); g.dest[x.dest]=(g.dest[x.dest]||0)+1; }
-    if(nd(e.dia,D.data)>=30){ g.c30++; if(dsx>=0&&dsx<=30) g.r30++; } });
+    if(nd(e.dia,ref)>=30){ g.c30++; if(dsx>=0&&dsx<=30) g.r30++; } });
   let saiEstoque=0; const destEst={};
-  Object.entries(X).forEach(([cod,x])=>{ if(!novas.has(cod)&&ok(x.pi,x.ui)){ saiEstoque++; destEst[x.dest]=(destEst[x.dest]||0)+1; } });
+  Object.entries(X).forEach(([cod,x])=>{ if(!novas.has(cod)&&x.dia>=dI&&x.dia<=dF&&ok(x.pi,x.ui)){ saiEstoque++; destEst[x.dest]=(destEst[x.dest]||0)+1; } });
   const L=Object.values(U).sort((a,b)=>b.novas-a.novas);
   L.forEach(g=>{ g.med=medianaReg(g.dias); g.u=R.u[g.ui]; g.p=R.p[g.pi]; });
   const tot=k=>L.reduce((s,x)=>s+x[k],0);
   return {L,N:tot("novas"),RS:tot("res"),C30:tot("c30"),R30:tot("r30"),saiEstoque,destEst,med:medianaReg(todos)};
+}
+// uma linha por código, com os filtros e o período: as que entraram como devolvidas no período e as do estoque inicial que saíram nele
+function codigosReg({pi=null,nv="",tp="",de,ate}){
+  const R=REG, {E,X,novas}=regEventos(), nd=(a,b)=>Math.round((new Date(b+"T12:00:00")-new Date(a+"T12:00:00"))/864e5);
+  const dt=s=>{ if(!s) return ""; const [a,m,d]=s.includes("/")?s.split("/").reverse():s.split("-"); return new Date(+a,+m-1,+d); };
+  const ok=(p,u)=>(pi==null||p===pi)&&(!nv||nivelUn(R.u[u])===nv)&&(!tp||tipoProc(R.p[p])===tp), L=[];
+  const base=(cod,p,u,sol)=>[cod,R.p[p],tipoProc(R.p[p]),R.u[u],nivelUn(R.u[u])==="OUTROS"?"Outras":nivelUn(R.u[u]),dt(sol)];
+  E.forEach(e=>{ if(e.dia<de||e.dia>ate||!ok(e.pi,e.ui)) return;
+    const x=X[e.cod], saiu=x&&x.dia>=e.dia, noPer=saiu&&x.dia<=ate;
+    L.push([...base(e.cod,e.pi,e.ui,e.sol),dt(e.dia),noPer?dt(x.dia):"",noPer?destNome(x.dest):"",noPer?nd(e.dia,x.dia):"",saiu?`saiu em ${dd(x.dia)} (${destNome(x.dest)})`:"devolvida"]); });
+  Object.entries(X).forEach(([cod,x])=>{ if(novas.has(cod)||x.dia<de||x.dia>ate||!ok(x.pi,x.ui)) return;
+    L.push([...base(cod,x.pi,x.ui,x.sol),`antes de ${dd(R.inicio)} (estoque inicial)`,dt(x.dia),destNome(x.dest),"",`saiu em ${dd(x.dia)} (${destNome(x.dest)})`]); });
+  const k=v=>v instanceof Date?v.getTime():-1;
+  return L.sort((a,b)=>k(a[6])-k(b[6])||k(a[7])-k(b[7])||String(a[0]).localeCompare(String(b[0])));
 }
 const destNome=k=>k==="ausente"?"cancelada (presumida)":k==="outro"?"outro status":k;
 const destTxt=o=>Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${destNome(k)} ${fmt(v)}`).join(", ")||"–";   // texto puro (Excel)
@@ -1086,10 +1111,11 @@ document.addEventListener("click",e=>{
 function renderReg(){
   const R=REG, nv=$("rg-nivel").value, tp=$("rg-tipo").value, id=$("rg-proc").value, f=id?porId[id]:null;
   if(!R){ $("rg-kpis").innerHTML=""; $("rg-lista").innerHTML=SEM_REG; $("rg-cont").textContent=""; return; }
-  const dias=R.dias||[], A=aggReg({pi:f?R.p.indexOf(f.p):null,nv,tp,por:"u"});
-  $("rg-kpis").innerHTML=kpiHtml([[fmt(dias.length),`dias de registro desde ${dd(R.inicio)}`],[fmt(A.N),"devolvidas novas no período"],[A.N?fmt(A.RS/A.N*100,1)+"%":"–",`das novas já saíram do status devolvida (${fmt(A.RS)})`],[A.C30?fmt(A.R30/A.C30*100,1)+"%":"–",`saíram ${JT("d30","em até 30 dias")} (coorte de ${fmt(A.C30)} com 30+ dias)`],[fmt(A.saiEstoque),`saíram do estoque inicial (${destHtml(A.destEst)})`]]);
+  const P=periodoReg(), dias=(R.dias||[]).filter(d=>d.data>=P.de&&d.data<=P.ate), A=aggReg({pi:f?R.p.indexOf(f.p):null,nv,tp,por:"u",de:P.de,ate:P.ate});
+  $("rg-per-x").hidden=P.todo;
+  $("rg-kpis").innerHTML=kpiHtml([[fmt(dias.length),P.todo?`dias de registro desde ${dd(R.inicio)}`:`dias de registro de ${dd(P.de)} a ${dd(P.ate)}`],[fmt(A.N),"devolvidas novas no período"],[A.N?fmt(A.RS/A.N*100,1)+"%":"–",`das novas já saíram do status devolvida (${fmt(A.RS)})`],[A.C30?fmt(A.R30/A.C30*100,1)+"%":"–",`saíram ${JT("d30","em até 30 dias")} (coorte de ${fmt(A.C30)} com 30+ dias)`],[fmt(A.saiEstoque),`saíram do estoque inicial${P.todo?"":" no período"} (${destHtml(A.destEst)})`]]);
   $("rg-lista").innerHTML=tabelaReg(A.L,"u");
-  $("rg-cont").textContent=`${dias.length<30?"registro recente, com menos de 30 dias: percentuais ainda instáveis · ":""}${f?"procedimento: "+f.p+" · ":""}estoque atual: ${fmt(dias.length?dias[dias.length-1].estoque:R.estoque_inicial)} devolvidas · no início do registro: ${fmt(R.estoque_inicial)}`;
+  $("rg-cont").textContent=`${dias.length<30?"registro recente, com menos de 30 dias: percentuais ainda instáveis · ":""}${f?"procedimento: "+f.p+" · ":""}${P.todo?"estoque atual":"estoque em "+dd(P.ate)}: ${fmt(dias.length?dias[dias.length-1].estoque:R.estoque_inicial)} devolvidas · no início do registro: ${fmt(R.estoque_inicial)}`;
 }
 // preenche (sob demanda) uma sub-tabela de resolução dentro da unidade ou do procedimento expandido
 async function preencherReg(el){
@@ -1101,21 +1127,24 @@ async function preencherReg(el){
 }
 async function baixarReg(){
   await xlsx(); await carregarReg(); if(!REG) throw new Error("o registro diário ainda não foi iniciado");
-  const R=REG, nv=$("rg-nivel").value, tp=$("rg-tipo").value, id=$("rg-proc").value, f=id?porId[id]:null, pi=f?R.p.indexOf(f.p):null, wb=XLSX.utils.book_new(), r1=v=>Math.round(v*10)/10;
+  const R=REG, nv=$("rg-nivel").value, tp=$("rg-tipo").value, id=$("rg-proc").value, f=id?porId[id]:null, pi=f?R.p.indexOf(f.p):null, wb=XLSX.utils.book_new(), r1=v=>Math.round(v*10)/10, P=periodoReg(), de=P.de, ate=P.ate;
   const cab=["Novas","Saíram","% que saíram de devolvida","Coorte de 30 dias (novas com 30+ dias)","Saíram em até 30 dias","% em 30 d","Dias até sair (mediana)","Destino das que saíram"];
   const vals=g=>[g.novas,g.res,g.novas?r1(g.res/g.novas*100):"",g.c30,g.r30,g.c30?r1(g.r30/g.c30*100):"",g.med??"",destTxt(g.dest)];
-  const aba=(nome,por,cabId,linha,wch)=>{ const A=aggReg({pi,nv,tp,por}), ws=XLSX.utils.aoa_to_sheet([[...cabId,...cab],...A.L.map(g=>[...linha(g),...vals(g)])]); ws["!cols"]=wch.map(w=>({wch:w})); XLSX.utils.book_append_sheet(wb,ws,nome); return A; };
+  const aba=(nome,por,cabId,linha,wch)=>{ const A=aggReg({pi,nv,tp,por,de,ate}), ws=XLSX.utils.aoa_to_sheet([[...cabId,...cab],...A.L.map(g=>[...linha(g),...vals(g)])]); ws["!cols"]=wch.map(w=>({wch:w})); XLSX.utils.book_append_sheet(wb,ws,nome); return A; };
   const A=aba("Por unidade","u",["Unidade solicitante","Nível"],g=>[g.u,nivelUn(g.u)],[40,10,9,9,13,20,20,10,16,50]);
   aba("Por procedimento","p",["Procedimento","Tipo"],g=>[g.p,tipoProc(g.p)],[55,10,9,9,13,20,20,10,16,50]);
   aba("Unidade × procedimento","up",["Unidade solicitante","Procedimento"],g=>[g.u,g.p],[40,55,9,9,13,20,20,10,16,50]);
-  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(leiaMe([["Saída das devolvidas","registro diário do painel: a cada coleta, os códigos que entram no status devolvida e os que saem dele"],["Início do registro",`${dd(R.inicio)} (${(R.dias||[]).length} dias de registro; estoque inicial de ${fmt(R.estoque_inicial)} devolvidas)`],["Filtro",`${$("rg-nivel").options[$("rg-nivel").selectedIndex].text} · ${tp||"consultas e exames"} · procedimento: ${f?f.p:"(todos)"}`],
-    ["Novas","devolvidas que apareceram depois do início do registro (o estoque que já existia fica à parte)"],["Saíram","novas que depois saíram do status devolvida"],["% que saíram de devolvida","saíram ÷ novas"],["% em 30 d","entre as novas com 30 dias ou mais de registro, quantas saíram em até 30 dias"],["Dias até sair","mediana de dias entre a entrada e a saída do status"],["Destino","para onde foram as que saíram: reenviada, agendada, pendente, fila de espera ou cancelada presumida (o código deixou de constar no Mapa Social sem reaparecer nos outros status; o Mapa Social só lista a solicitação em pendente, reenviada, devolvida e fila de espera, e uma devolvida só sai deles quando é reenviada ou cancelada, mas o painel não confirma o cancelamento)"],["Percentuais instáveis",`com menos de ${MIN12} devolvidas novas`]])),"Leia-me");
-  XLSX.writeFile(wb,`Saída das devolvidas - Região Norte (${D.data.split("-").reverse().join("-")}).xlsx`);
-  return A.L.length;
+  const C=codigosReg({pi,nv,tp,de,ate}), wc=XLSX.utils.aoa_to_sheet([["Código da solicitação","Procedimento","Tipo","Unidade solicitante","Nível","Data da solicitação","Entrou como devolvida","Saiu do status devolvida (no período)","Destino","Dias até sair","Situação na última coleta"],...C],{cellDates:true,dateNF:"dd/mm/yyyy"});
+  wc["!cols"]=[16,55,10,40,10,14,22,20,22,10,34].map(w=>({wch:w})); wc["!autofilter"]={ref:wc["!ref"]}; XLSX.utils.book_append_sheet(wb,wc,"Códigos");
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(leiaMe([["Saída das devolvidas","registro diário do painel: a cada coleta, os códigos que entram no status devolvida e os que saem dele"],["Início do registro",`${dd(R.inicio)} (${(R.dias||[]).length} dias de registro; estoque inicial de ${fmt(R.estoque_inicial)} devolvidas)`],["Período",`${dd(de)} a ${dd(ate)}${P.todo?" (registro inteiro)":""}`],["Filtro",`${$("rg-nivel").options[$("rg-nivel").selectedIndex].text} · ${tp||"consultas e exames"} · procedimento: ${f?f.p:"(todos)"}`],
+    ["Novas","devolvidas que apareceram no período escolhido (o estoque que já existia no início do registro fica à parte)"],["Saíram","novas que depois saíram do status devolvida"],["% que saíram de devolvida","saíram ÷ novas"],["% em 30 d","entre as novas com 30 dias ou mais até o fim do período, quantas saíram em até 30 dias"],["Aba Códigos","uma linha por solicitação: as que entraram no status devolvida dentro do período e as do estoque inicial que saíram dele no período, com data da solicitação, data de entrada, data de saída, destino e a situação na última coleta. As devolvidas do estoque inicial que nunca mudaram de status não aparecem, porque o registro só anota mudanças"],["Dias até sair","mediana de dias entre a entrada e a saída do status"],["Destino","para onde foram as que saíram: reenviada, agendada, pendente, fila de espera ou cancelada presumida (o código deixou de constar no Mapa Social sem reaparecer nos outros status; o Mapa Social só lista a solicitação em pendente, reenviada, devolvida e fila de espera, e uma devolvida só sai deles quando é reenviada ou cancelada, mas o painel não confirma o cancelamento)"],["Percentuais instáveis",`com menos de ${MIN12} devolvidas novas`]])),"Leia-me");
+  XLSX.writeFile(wb,`Saída das devolvidas - Região Norte (${P.todo?D.data.split("-").reverse().join("-"):de.split("-").reverse().join("-")+" a "+ate.split("-").reverse().join("-")}).xlsx`);
+  return C.length;
 }
 async function abrirReg(){ const c=$("rg-corpo"); c.hidden=false; $("rg-abrir").setAttribute("aria-expanded","true"); $("rg-abrir").textContent="▾ Saída das devolvidas (registro diário do painel)"; await carregarReg(); renderReg(); }
 $("rg-abrir").onclick=async()=>{ const c=$("rg-corpo"); if(c.hidden) await abrirReg(); else { c.hidden=true; $("rg-abrir").setAttribute("aria-expanded","false"); $("rg-abrir").textContent="▸ Saída das devolvidas (registro diário do painel)"; } };
-["rg-nivel","rg-tipo"].forEach(id=>$(id).addEventListener("input",()=>REG!==null&&renderReg()));
+["rg-nivel","rg-tipo","rg-de","rg-ate"].forEach(id=>$(id).addEventListener("input",()=>REG!==null&&renderReg()));
+$("rg-per-x").onclick=()=>{ $("rg-de").value=""; $("rg-ate").value=""; renderReg(); };
 // busca de procedimento: o texto digitado (ou escolhido na lista) vira o id guardado no campo oculto
 function aplicarProc(){ const t=$("rg-proc-txt").value.trim(), id=PROC_ID[t]||""; $("rg-proc").value=id; $("rg-proc-x").hidden=!t; if(REG!==null) renderReg(); }
 $("rg-proc-txt").addEventListener("input",aplicarProc);
